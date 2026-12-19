@@ -207,6 +207,29 @@ type ExternalConfig struct {
 	Host string `yaml:"host" json:"host"`
 }
 
+// FakeSNIConfig 控制出站 TLS 的 SNI 伪装（opt-in，默认关闭）。
+//
+// 背景：GitHub 的 IPv4 443 在部分网络是 IP 层黑洞，且 SNI 关键字会被阻断，
+// 导致 hosts 优选无效。dev-sidecar 的做法是用国内可达域名（如 www.baidu.com）
+// 作为 ClientHello 的 SNI 敲门，但证书仍按真实域名校验。
+//
+// 安全语义（重要）：
+//   - Enabled=false（默认）：出站行为完全不变。
+//   - Enabled=true, VerifyHost=false：SNI 写 SNI 值，证书按【真实域名】校验，
+//     这是默认推荐的安全模式（SNI 与证书校验分离）。
+//   - Enabled=true, VerifyHost=true：SNI 写 SNI 值，证书也按【伪装域名】校验，
+//     仅当对端真的用伪装域名证书应答时才可用，会显著降低安全性，UI 须告警。
+//   - SNI=""：显式不发送 SNI 扩展。
+type FakeSNIConfig struct {
+	Enabled    bool     `yaml:"enabled" json:"enabled"`
+	SNI        string   `yaml:"sni" json:"sni"`
+	VerifyHost bool     `yaml:"verify_host" json:"verify_host"`
+	Exclude    []string `yaml:"exclude" json:"exclude"`
+
+	// sniMissing 由 detectExplicitFields 标记：YAML 里 fake_sni 段存在但未写 sni 键。
+	sniMissing bool `yaml:"-" json:"-"`
+}
+
 // SystemProxyConfig 控制是否在飞牛 NAS 系统层注入 HTTP 代理环境变量。
 //
 // 开启时往 /etc/profile.d/ghpp-proxy.sh 写入 http_proxy / https_proxy 指向
@@ -286,6 +309,7 @@ type Config struct {
 	Watchdog    WatchdogConfig    `yaml:"watchdog" json:"watchdog"`
 	External    ExternalConfig    `yaml:"external" json:"external"`
 	SystemProxy SystemProxyConfig `yaml:"system_proxy" json:"system_proxy"`
+	FakeSNI     FakeSNIConfig     `yaml:"fake_sni" json:"fake_sni"`
 	Mirrors     []Mirror          `yaml:"mirrors" json:"mirrors"`
 
 	// BuiltinRev 记录出厂源清单已合并到的修订号。
@@ -366,6 +390,13 @@ func Default() *Config {
 		Watchdog: WatchdogConfig{
 			// 默认开启：进程异常退出时看门狗自动拉起，保证加速服务常驻。
 			AutoRestart: true,
+		},
+		// FakeSNI 默认关闭：SNI 伪装属于 opt-in 增强，仅在受管 GitHub 域名生效。
+		// 默认 SNI 取国内可达域名；VerifyHost 默认 false（按真实域名校验证书）。
+		FakeSNI: FakeSNIConfig{
+			Enabled:    false,
+			SNI:        "www.baidu.com",
+			VerifyHost: false,
 		},
 		Mirrors: BuiltinMirrors(),
 	}
@@ -536,6 +567,11 @@ func detectExplicitFields(data []byte, cfg *Config) error {
 			cfg.SystemProxy.EnabledSet = true
 		}
 	}
+	if fs, ok := raw["fake_sni"].(map[string]any); ok {
+		if _, exists := fs["sni"]; !exists {
+			cfg.FakeSNI.sniMissing = true
+		}
+	}
 	return nil
 }
 
@@ -620,6 +656,12 @@ func (c *Config) normalize() {
 		// 密码不随机生成：随机值不看配置文件就无从得知，对 NAS 局域网
 		// 场景徒增困扰。统一回退到固定默认密码，登录后可在控制台修改。
 		c.Server.Password = "admin123"
+	}
+	// SNI 伪装：用户只写 enabled:true 时 SNI 会为零值，补回默认敲门域名。
+	// 注意：SNI 故意留空是合法意图（显式不发送 SNI），故这里不用 "" 判定，
+	// 而是用 "显式写入过 fake_sni 段" 与否——detectExplicitFields 会设置标记。
+	if c.FakeSNI.Enabled && c.FakeSNI.sniMissing {
+		c.FakeSNI.SNI = "www.baidu.com"
 	}
 	if c.Docker.MonitorMinutes < 0 {
 		c.Docker.MonitorMinutes = 0

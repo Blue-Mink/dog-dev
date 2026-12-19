@@ -68,7 +68,11 @@ type Engine struct {
 	// 它把"等待响应头"限制在 directHeaderTimeout 内（不限制响应体流式传输），
 	// 以便在 SNI 被 QoS 限速的网络里快速识别"通但极慢"的直连并回退镜像。
 	directClient *http.Client
-	transport    *http.Transport
+	// sniClient / sniDirectClient 与 client/directClient 行为一致，
+	// 但在请求 context 带 withFakeSNI 时改写出站 SNI（证书仍按真实域名校验）。
+	sniClient       *http.Client
+	sniDirectClient *http.Client
+	transport       *http.Transport
 
 	// ca 用于 HTTPS 中间人解密。为 nil 时退化为纯 TCP 透传。
 	// 通过 caPtr 原子持有，支持运行期热替换（导入自定义证书后无需重启）。
@@ -282,6 +286,12 @@ func NewEngine(opt Options) *Engine {
 	directTransport := transport.Clone()
 	directTransport.ResponseHeaderTimeout = directHeaderTimeout
 
+	// SNI 伪装传输：仅当请求 context 挂了 withFakeSNI 参数时改写 ClientHello SNI，
+	// 其余请求与默认 transport 行为一致。用于受管 GitHub 域名 opt-in 加速。
+	sniTransport := newFakeSNITransport(transport)
+	sniDirectTransport := newFakeSNITransport(transport)
+	sniDirectTransport.ResponseHeaderTimeout = directHeaderTimeout
+
 	// Docker Registry 专用传输：本地 KSpeeder 引擎证书是官方域名
 	// （linkease.net，非 127.0.0.1），需跳过主机名校验；
 	// 社区镜像证书本就有效，内容完整性由 daemon 的 digest 校验兜底。
@@ -291,11 +301,16 @@ func NewEngine(opt Options) *Engine {
 		InsecureSkipVerify: true,
 	}
 	eng := &Engine{
-		cfg:          opt.Config,
-		pool:         opt.Pool,
-		hosts:        config.HostSet(),
-		transport:    transport,
-		directClient: &http.Client{Transport: directTransport, CheckRedirect: noRedirect},
+		cfg:             opt.Config,
+		pool:            opt.Pool,
+		hosts:           config.HostSet(),
+		transport:       transport,
+		directClient:    &http.Client{Transport: directTransport, CheckRedirect: noRedirect},
+		sniDirectClient: &http.Client{Transport: sniDirectTransport, CheckRedirect: noRedirect},
+		sniClient: &http.Client{
+			Transport:     sniTransport,
+			CheckRedirect: noRedirect,
+		},
 		client: &http.Client{
 			Transport: transport,
 			// 不设置整体超时：大文件下载可能持续很久，改用分阶段超时控制。
@@ -317,6 +332,48 @@ func NewEngine(opt Options) *Engine {
 	}
 	eng.caPtr.Store(opt.CA)
 	return eng
+}
+
+// fakeSNIFor 返回目标主机可用的 SNI 伪装配置。
+// 仅当 opt-in 开启、目标属于受管 GitHub 域名且未被 exclude 命中时返回非 nil。
+func (e *Engine) fakeSNIFor(cfg *config.Config, host string) *config.FakeSNIConfig {
+	if cfg == nil || !cfg.FakeSNI.Enabled {
+		return nil
+	}
+	host = strings.ToLower(stripPort(host))
+	managed := false
+	for h := range e.hosts {
+		if host == strings.ToLower(h) || strings.HasSuffix(host, "."+strings.ToLower(h)) {
+			managed = true
+			break
+		}
+	}
+	if !managed {
+		return nil
+	}
+	for _, ex := range cfg.FakeSNI.Exclude {
+		ex = strings.ToLower(strings.TrimSpace(ex))
+		if ex != "" && (host == ex || strings.HasSuffix(host, "."+ex)) {
+			return nil
+		}
+	}
+	fc := cfg.FakeSNI
+	return &fc
+}
+
+// clientFor 根据目标主机与配置选择普通客户端或 SNI 伪装客户端，并按需注入 SNI context。
+func (e *Engine) clientFor(ctx context.Context, cfg *config.Config, host string, direct bool) (*http.Client, context.Context) {
+	fc := e.fakeSNIFor(cfg, host)
+	if fc == nil {
+		if direct {
+			return e.directClient, ctx
+		}
+		return e.client, ctx
+	}
+	if direct {
+		return e.sniDirectClient, withFakeSNI(ctx, fc)
+	}
+	return e.sniClient, withFakeSNI(ctx, fc)
 }
 
 // CurrentCA 返回当前生效的根证书，可能为 nil。
@@ -1146,7 +1203,8 @@ func (e *Engine) tryDirect(w http.ResponseWriter, r *http.Request, cfg *config.C
 	// 这里直接跟随客户端连接生命周期，避免固定读超时在大文件流式传输中途切断连接。
 	ctx := r.Context()
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, "https://"+t.host+t.path, r.Body)
+	client, reqCtx := e.clientFor(ctx, cfg, t.host, true)
+	req, err := http.NewRequestWithContext(reqCtx, r.Method, "https://"+t.host+t.path, r.Body)
 	if err != nil {
 		return false, false, err
 	}
@@ -1157,7 +1215,7 @@ func (e *Engine) tryDirect(w http.ResponseWriter, r *http.Request, cfg *config.C
 	start := time.Now()
 	// 使用直连专用 client：响应头超过 directHeaderTimeout 未到达即快速失败，
 	// 由上层 recordDirect 计入熔断并回退镜像；响应体流式传输不受该超时影响。
-	resp, err := e.directClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		// 连接层失败（含响应头超时），允许换通道重试。
 		return false, false, err
@@ -1411,7 +1469,8 @@ func (e *Engine) forwardDirect(w http.ResponseWriter, r *http.Request, cfg *conf
 		scheme = "http"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, scheme+"://"+dialHost+path, r.Body)
+	client, reqCtx := e.clientFor(ctx, cfg, host, false)
+	req, err := http.NewRequestWithContext(reqCtx, r.Method, scheme+"://"+dialHost+path, r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1420,7 +1479,7 @@ func (e *Engine) forwardDirect(w http.ResponseWriter, r *http.Request, cfg *conf
 	req.ContentLength = r.ContentLength
 	req.Host = dialHost
 
-	resp, err := e.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		e.metrics.Failed.Add(1)
 		http.Error(w, "直连失败: "+err.Error(), http.StatusBadGateway)

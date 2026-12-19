@@ -247,6 +247,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			c.Hosts.RefreshMinutes = incoming.Hosts.RefreshMinutes
 			c.Hosts.CandidateLimit = incoming.Hosts.CandidateLimit
 			c.Hosts.ProbeTimeoutMS = incoming.Hosts.ProbeTimeoutMS
+			// SNI 伪装（opt-in）：仅热更新内存/落盘，下一次受管域名出站请求即生效。
+			// SNI 为空表示显式不发送 SNI；Exclude 为主机名后缀列表。
+			c.FakeSNI.Enabled = incoming.FakeSNI.Enabled
+			c.FakeSNI.SNI = incoming.FakeSNI.SNI
+			c.FakeSNI.VerifyHost = incoming.FakeSNI.VerifyHost
+			c.FakeSNI.Exclude = incoming.FakeSNI.Exclude
 			// watchdog 字段单独走 /api/watchdog 切换（需同步标记文件），
 			// 这里不接收，避免热更新配置时把标记文件搞成与 YAML 不一致。
 			return nil
