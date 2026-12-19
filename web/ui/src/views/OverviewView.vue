@@ -7,6 +7,7 @@ import StatCard from '../components/StatCard.vue'
 import Fold from '../components/Fold.vue'
 import Sheet from '../components/Sheet.vue'
 import { useCopy } from '../useCopy'
+import { parseGitHubURL, buildCmds, kindLabel } from '../linkgen'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -169,6 +170,16 @@ async function saveExternal() {
     await load()
   } catch (e) { message.error(e.message) }
 }
+
+/* ---- 链接加速生成器 ----
+ * 粘贴任意 GitHub 链接 → 识别类型 → blob 自动转 raw → 生成走嵌入式 URL 的命令。
+ * 地址复用「接入方式」里已选好的 accessHost + proxyPort，无需装 CA。 */
+const linkOpen = ref(false)
+const linkInput = ref('')
+const linkInfo = computed(() => parseGitHubURL(linkInput.value))
+const linkPrefix = computed(() => 'http://' + accessHost.value + ':' + proxyPort.value)
+const linkCmds = computed(() => buildCmds(linkInfo.value, linkPrefix.value))
+const linkTypeLabel = computed(() => linkInfo.value ? kindLabel(linkInfo.value.kind) : '')
 </script>
 
 <template>
@@ -259,6 +270,33 @@ async function saveExternal() {
         </div>
       </div>
     </Sheet>
+
+    <section class="card">
+      <Fold head v-model:open="linkOpen" title="链接加速" :count="linkCmds.length">
+        <div class="lg-wrap">
+          <input v-model="linkInput" class="lg-input" type="text" inputmode="url" autocomplete="off"
+            placeholder="粘贴 GitHub 链接：仓库 / 文件 / Release / raw …" />
+          <div v-if="linkInfo" class="lg-result">
+            <div class="lg-kind">
+              <span class="lg-badge">{{ linkTypeLabel }}</span>
+              <code :title="linkInfo.canonical">{{ linkInfo.canonical }}</code>
+            </div>
+            <p v-if="linkInfo.kind === 'blob'" class="lg-note">已把 blob 链接转成 raw 直链，少一次跳转、下载更快。</p>
+            <div v-for="c in linkCmds" :key="c.tag" class="lg-row">
+              <div class="ci-icon">{{ c.tag }}</div>
+              <div class="ci-body">
+                <strong>{{ c.title }}</strong>
+                <code :title="c.code">{{ c.code }}</code>
+                <small>{{ c.desc }}</small>
+              </div>
+              <button class="btn sm" @click="copyText(c.code)">复制</button>
+            </div>
+          </div>
+          <p v-else-if="linkInput.trim()" class="lg-empty">这不是可识别的 GitHub 链接。</p>
+          <p v-else class="lg-hint">支持 github.com / raw / gist / codeload 链接，自动生成免 CA 的加速命令。</p>
+        </div>
+      </Fold>
+    </section>
   </div>
 
   <p v-else class="loading">正在加载…</p>
@@ -331,4 +369,18 @@ async function saveExternal() {
 .dt-main strong { font-size: 13px; color: var(--fg); word-break: break-all; }
 .dt-main small { font-size: 11px; color: var(--fg2); line-height: 1.5; word-break: break-all; }
 .loading { text-align: center; color: var(--fg2); padding: 40px 0; }
+/* 链接加速生成器 */
+.lg-wrap { display: flex; flex-direction: column; gap: 12px; }
+.lg-input {
+  border: 0.5px solid var(--line); background: var(--card2); color: var(--fg);
+  border-radius: 10px; padding: 10px 12px; font-size: 13px; outline: none; width: 100%;
+}
+.lg-input:focus { border-color: var(--accent); }
+.lg-result { display: flex; flex-direction: column; gap: 2px; }
+.lg-kind { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lg-badge { flex: none; font-size: 11px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 7px; padding: 3px 8px; }
+.lg-kind code { font: 11px/1.5 ui-monospace, Menlo, monospace; color: var(--fg2); word-break: break-all; }
+.lg-note { margin: 4px 0 8px; font-size: 11px; color: var(--accent); line-height: 1.5; }
+.lg-hint, .lg-empty { margin: 2px 0; font-size: 11px; color: var(--fg3); line-height: 1.5; }
+.lg-empty { color: var(--fg2); }
 </style>
