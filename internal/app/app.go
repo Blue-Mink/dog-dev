@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ghpp/ghpp/internal/appaccel"
 	"github.com/ghpp/ghpp/internal/config"
 	"github.com/ghpp/ghpp/internal/decide"
 	"github.com/ghpp/ghpp/internal/dnsopt"
@@ -46,6 +47,8 @@ type App struct {
 	decider  *decide.Decider
 	// kspeeder 探测本机 kspeeder 依赖应用（1.2.0 起不再捆绑引擎）。
 	kspeeder *km.Manager
+	// appaccel 管理「按应用加速」的透明代理规则（默认关闭，不建链）。
+	appaccel *appaccel.Manager
 
 	// ca 是 HTTPS 中间人所需的根证书，初始化失败时为 nil。
 	ca    *proxy.CA
@@ -122,6 +125,9 @@ func New(cfg *config.Config, log *logbus.Bus) *App {
 		kspeeder:  km.New(cfg.KSpeeder.RegistryURL, cfg.KSpeeder.AdminURL, cfg.KSpeeder.ManifestPath, cfg.KSpeeder.PortConf, log.Logf),
 	}
 
+	// 按应用加速管理器：默认关闭，构造时不碰 iptables、不建链。
+	a.appaccel = appaccel.NewManager(cfg.AppAccel.TransparentPort, cfg.AppAccel.CAFallback, log.Logf)
+
 	// 日志总线同时作为各模块的日志出口。
 	a.engine = proxy.NewEngine(proxy.Options{
 		Config:   func() *config.Config { return a.CurrentConfig() },
@@ -154,6 +160,9 @@ func New(cfg *config.Config, log *logbus.Bus) *App {
 
 	return a
 }
+
+// AppAccel 返回按应用加速管理器。
+func (a *App) AppAccel() *appaccel.Manager { return a.appaccel }
 
 // CA 返回根证书，可能为 nil（初始化失败时）。
 func (a *App) CA() *proxy.CA { return a.ca }
@@ -395,6 +404,22 @@ func (a *App) Start() error {
 		return err
 	}
 
+	// 按应用加速透明监听：仅在显式开启且已勾选应用时启动（默认关闭）。
+	// 监听本身无副作用；只有 iptables 把流量 REDIRECT 到这里时才会处理连接。
+	if cfg.AppAccel.Enabled && len(cfg.AppAccel.SelectedApps) > 0 {
+		addr := "127.0.0.1:" + cfg.AppAccel.TransparentPort
+		if err := a.engine.StartTransparent(addr); err != nil {
+			a.log.Logf("warn", "启动按应用加速透明监听失败（不影响常规功能）: %v", err)
+		}
+	}
+
+	// 按应用加速：仅在配置显式开启且已勾选应用时恢复规则（默认关闭）。
+	if cfg.AppAccel.Enabled && len(cfg.AppAccel.SelectedApps) > 0 && a.appaccel != nil {
+		if _, err := a.appaccel.Enable(cfg.AppAccel.SelectedApps); err != nil {
+			a.log.Logf("warn", "恢复按应用加速规则失败（不影响其它功能）: %v", err)
+		}
+	}
+
 	// 1.2.0 起不再自托管引擎：清理 1.1.x 内置引擎的残留进程与数据目录。
 	a.migrateLegacyKSpeeder(cfg)
 
@@ -465,6 +490,17 @@ func (a *App) Stop(ctx context.Context) error {
 	select {
 	case <-done:
 	case <-ctx.Done():
+	}
+
+	// 按应用加速：先关透明监听，再彻底移除 DOGDEV_APPS 链，
+	// 绝不留下会劫持流量的规则或无人接管的 REDIRECT 端口。
+	if a.engine != nil {
+		a.engine.StopTransparent()
+	}
+	if a.appaccel != nil {
+		if err := a.appaccel.Purge(); err != nil {
+			a.log.Logf("warn", "停止时清理按应用加速规则失败: %v", err)
+		}
 	}
 
 	// 停止时清理 hosts 托管区，避免留下失效的解析记录。
@@ -1115,6 +1151,74 @@ func (a *App) SetSystemProxy(enabled, installCA bool) (*SysProxyResult, error) {
 			"（可用但不加速）；可在控制台点「安装本地 CA 到系统信任」启用全速加速。"
 	}
 	return res, nil
+}
+
+// SetAppAccel 更新「按应用加速」配置并应用规则。
+// 关闭或没有勾选应用时，先撤掉所有规则再持久化，保证关掉即刻生效且不留劫持。
+func (a *App) SetAppAccel(enabled bool, selected []string, caFallback *bool) (appaccel.Status, error) {
+	if a.appaccel == nil {
+		return appaccel.Status{}, fmt.Errorf("按应用加速管理器未初始化")
+	}
+	// 去重并剔除空串
+	clean := make([]string, 0, len(selected))
+	seen := map[string]bool{}
+	for _, s := range selected {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			clean = append(clean, s)
+		}
+	}
+	if caFallback != nil {
+		a.appaccel.SetCAFallback(*caFallback)
+	}
+	if !enabled || len(clean) == 0 {
+		// 先撤规则，再关监听，再持久化：即使持久化失败，也不会留下运行中的劫持。
+		if a.engine != nil {
+			a.engine.StopTransparent()
+		}
+		if err := a.appaccel.Disable(); err != nil {
+			return a.appaccel.Status(), err
+		}
+		if err := a.cfg.Update(func(c *config.Config) error {
+			c.AppAccel.Enabled = false
+			c.AppAccel.SelectedApps = clean
+			return nil
+		}); err != nil {
+			return a.appaccel.Status(), err
+		}
+		return a.appaccel.Status(), nil
+	}
+	// 必须先起监听再建规则，否则 REDIRECT 会指向无人接管的端口导致应用断网。
+	if a.engine != nil {
+		addr := "127.0.0.1:" + a.CurrentConfig().AppAccel.TransparentPort
+		if err := a.engine.StartTransparent(addr); err != nil {
+			return a.appaccel.Status(), err
+		}
+	}
+	st, err := a.appaccel.Enable(clean)
+	if err != nil {
+		if a.engine != nil {
+			a.engine.StopTransparent()
+		}
+		return st, err
+	}
+	if err := a.cfg.Update(func(c *config.Config) error {
+		c.AppAccel.Enabled = true
+		c.AppAccel.SelectedApps = clean
+		if caFallback != nil {
+			c.AppAccel.CAFallback = *caFallback
+		}
+		return nil
+	}); err != nil {
+		// 持久化失败也要撤规则、关监听，避免"运行中但重启后丢失"的不一致。
+		_ = a.appaccel.Disable()
+		if a.engine != nil {
+			a.engine.StopTransparent()
+		}
+		return a.appaccel.Status(), err
+	}
+	return st, nil
 }
 
 // systemProxyFilePath 是系统级 HTTP 代理环境变量注入文件的固定路径。

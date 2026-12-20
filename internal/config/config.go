@@ -251,6 +251,24 @@ type SystemProxyConfig struct {
 	EnabledSet bool `yaml:"enabled_set,omitempty" json:"-"`
 }
 
+// AppAccelConfig 控制「按应用加速」（透明代理 + iptables UID 分流）。
+//
+// 默认关闭： gek subtree 里的任何 iptables 操作、透明监听都不会在 enabled=false 时发生，
+// 保证升级/默认安装对现网零影响。开启后仅对 SelectedApps 中的应用 UID 生效，
+// 且只劫持 GitHub 系域名（在监听器里按 SNI 判定），其余流量原样透传。
+type AppAccelConfig struct {
+	// Enabled 是总开关。false 时不建链、不装规则、不启透明监听。
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// SelectedApps 是被勾选的应用名（appcenter app name）列表。
+	SelectedApps []string `yaml:"selected_apps" json:"selected_apps"`
+	// CAFallback 为 true 时，CA 未信任/签发失败的应用走纯隧道透传（可用但不加速），
+	// 绝不因为证书问题把应用网络掐断。默认 true。
+	CAFallback bool `yaml:"ca_fallback" json:"ca_fallback"`
+	// TransparentPort 是透明 HTTPS 监听端口，iptables REDIRECT 的目标。
+	// 留空时默认 37712。
+	TransparentPort string `yaml:"transparent_port" json:"transparent_port"`
+}
+
 // kspeederAppDownloadURL 是 kspeeder 应用未安装时控制台给出的下载地址。
 //
 // 指向「已发布」的最新版本，且必须与 km.RecommendedEngineMin 对得上：
@@ -313,6 +331,7 @@ type Config struct {
 	Watchdog    WatchdogConfig    `yaml:"watchdog" json:"watchdog"`
 	External    ExternalConfig    `yaml:"external" json:"external"`
 	SystemProxy SystemProxyConfig `yaml:"system_proxy" json:"system_proxy"`
+	AppAccel    AppAccelConfig    `yaml:"app_accel" json:"app_accel"`
 	FakeSNI     FakeSNIConfig     `yaml:"fake_sni" json:"fake_sni"`
 	Mirrors     []Mirror          `yaml:"mirrors" json:"mirrors"`
 
@@ -394,6 +413,11 @@ func Default() *Config {
 		Watchdog: WatchdogConfig{
 			// 默认开启：进程异常退出时看门狗自动拉起，保证加速服务常驻。
 			AutoRestart: true,
+		},
+		// 按应用加速默认关闭：不建 iptables 链、不启透明监听，现网零影响。
+		AppAccel: AppAccelConfig{
+			CAFallback:      true,
+			TransparentPort: "37712",
 		},
 		// FakeSNI 默认关闭：SNI 伪装属于 opt-in 增强，仅在受管 GitHub 域名生效。
 		// 默认 SNI 取国内可达域名；VerifyHost 默认 false（按真实域名校验证书）。

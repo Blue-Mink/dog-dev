@@ -129,6 +129,11 @@ type Engine struct {
 	server   *http.Server
 	listener net.Listener
 
+	// transparent listener for per-app acceleration (REDIRECT target).
+	transparentLn   net.Listener
+	transparentMu   sync.Mutex
+	transparentStop chan struct{}
+
 	mu      sync.RWMutex
 	running bool
 }

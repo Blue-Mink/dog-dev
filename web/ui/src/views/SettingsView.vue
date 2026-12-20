@@ -5,6 +5,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../api'
 import { appURL } from '../base'
+import AppAccelCard from '../components/AppAccelCard.vue'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -257,6 +258,8 @@ async function importCert() {
         <button class="btn primary" :disabled="busy.sni" @click="saveSNI">{{ busy.sni ? '保存中…' : '保存' }}</button>
       </div>
     </section>
+
+    <AppAccelCard />
 
     <section class="card">
       <div class="card-head">

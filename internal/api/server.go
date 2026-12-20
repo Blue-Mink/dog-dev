@@ -82,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/monitor", s.guard(s.handleMonitor))
 	mux.HandleFunc("/api/network", s.guard(s.handleNetwork))
 	mux.HandleFunc("/api/sysproxy", s.guard(s.handleSysProxy))
+	mux.HandleFunc("/api/appaccel", s.guard(s.handleAppAccel))
 	mux.HandleFunc("/api/about", s.guard(s.handleAbout))
 
 	// 未匹配的 /api/ 路径返回 JSON 404，避免落到前端兜底返回 200 + index.html。
