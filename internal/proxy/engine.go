@@ -48,6 +48,8 @@ type Metrics struct {
 	SavedMS atomic.Int64
 	// Failovers 是触发换源的次数。
 	Failovers atomic.Int64
+	// Blocked 是命中 abort deny-list 被快速失败的请求数。
+	Blocked atomic.Int64
 
 	// 分类计数。
 	CategoryWeb    atomic.Int64
@@ -787,11 +789,68 @@ func (e *Engine) Addr() string {
 	return e.listener.Addr().String()
 }
 
+// requestHost 尽力从请求中解析出目标主机名，覆盖三种入口形态：
+// 显式代理（绝对 URL）、嵌入式路径（/https://host/...）、普通 Host 头。
+func requestHost(r *http.Request) string {
+	if r.URL != nil && r.URL.Host != "" {
+		return r.URL.Host
+	}
+	if h, _, ok := extractEmbeddedURL(r.URL.Path); ok {
+		return h
+	}
+	return r.Host
+}
+
+// abortMatch 判断 host 是否命中快速失败清单。支持精确匹配与 "*.suffix" 通配。
+func abortMatch(host string, patterns []string) bool {
+	if len(patterns) == 0 || host == "" {
+		return false
+	}
+	h := strings.ToLower(host)
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	for _, pat := range patterns {
+		pat = strings.ToLower(strings.TrimSpace(pat))
+		if pat == "" {
+			continue
+		}
+		if strings.HasPrefix(pat, "*.") {
+			suffix := pat[1:]
+			if strings.HasSuffix(h, suffix) {
+				return true
+			}
+		} else if h == pat {
+			return true
+		}
+	}
+	return false
+}
+
+// writeProblemJSON 输出 RFC 7807 problem+json 快速失败响应。
+func writeProblemJSON(w http.ResponseWriter, title, detail string, status int) {
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	body := []byte(`{"type":"about:blank","title":"` + title + `","status":` +
+		strconv.Itoa(status) + `,"detail":"` + detail + `"}`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
 // ServeHTTP 实现 http.Handler，是全部请求的入口。
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.metrics.TotalRequests.Add(1)
 
 	cfg := e.cfg()
+
+	// abort 快速失败：命中 deny-list 的主机不尝试任何镜像/直连，立即返回
+	// problem+json，省带宽省时间（借鉴 dev-sidecar 的 abort 动作）。
+	if abortMatch(requestHost(r), cfg.Proxy.AbortHosts) {
+		e.metrics.Blocked.Add(1)
+		writeProblemJSON(w, "request aborted by policy", "host is on the abort deny-list", http.StatusForbidden)
+		return
+	}
 
 	// Docker Registry 加速：registry-mirrors 指向本机时，/v2/ 请求在此处理。
 	if e.isDockerRequest(r) {
@@ -1143,7 +1202,7 @@ func (e *Engine) serveAccelerated(w http.ResponseWriter, r *http.Request, cfg *c
 			e.forwardDirect(w, r, cfg)
 			return
 		}
-		e.commitHeld(w, t, lastHeld)
+		e.commitHeld(w, r, t, lastHeld)
 		mark()
 		e.traceEvent(trace.Event{Kind: trace.KindRequest, Host: t.host, Category: t.category,
 			Channel: "mirror", Reason: "业务错误透传", Status: lastHeld.StatusCode,
@@ -1180,8 +1239,29 @@ const maxBufferedBody = 32 << 20
 //
 // 用于全部源都返回同类 4xx 的终态：此时业务错误是最终答案，原样透传
 // （状态码与响应体），不计入 Failed（加速链路本身工作正常）。
-func (e *Engine) commitHeld(w http.ResponseWriter, t *target, resp *http.Response) {
+func (e *Engine) commitHeld(w http.ResponseWriter, r *http.Request, t *target, resp *http.Response) {
 	defer resp.Body.Close()
+
+	// Range 请求被限流/拒绝时（429/400），绝不能把上游的 HTML 错误页原样透传：
+	// aria2 等下载器会把错误页当成一个分片写进目标文件，产出静默损坏的制品。
+	// 改返 RFC 7807 problem+json（application/problem+json），下载器能识别为非分片
+	// 并安全报错；同时给出 Retry-After 便于其退避重试。
+	if r.Header.Get("Range") != "" && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest) {
+		copyResponseHeaders(w.Header(), resp, t.host)
+		w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+		if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "30")
+		}
+		body := []byte(`{"type":"https://httpstatuses.com/429","title":"mirror rate limited","status":` +
+			strconv.Itoa(resp.StatusCode) + `,"detail":"upstream mirror rate-limited a Range request; retry later","instance":"` +
+			t.host + `"}`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(resp.StatusCode)
+		n, _ := w.Write(body)
+		e.metrics.BytesOut.Add(int64(n))
+		return
+	}
+
 	copyResponseHeaders(w.Header(), resp, t.host)
 	w.WriteHeader(resp.StatusCode)
 	counter := &countingWriter{w: w}
@@ -1330,7 +1410,7 @@ func (e *Engine) tryMirror(w http.ResponseWriter, r *http.Request, cfg *config.C
 	resp, err := e.client.Do(outReq)
 	latency := time.Since(start)
 	if err != nil {
-		e.pool.Record(m.ID, latency, 0, err)
+		e.pool.RecordFault(m.ID, classifyFault(err), err)
 		return false, nil, err
 	}
 	// held 响应由调用方接管，本 defer 不得关闭。
@@ -1404,7 +1484,11 @@ func (e *Engine) tryMirror(w http.ResponseWriter, r *http.Request, cfg *config.C
 		flagsOK = true
 	}
 
-	e.pool.Record(m.ID, latency, n, errFromOK(flagsOK, copyErr))
+	if recErr := errFromOK(flagsOK, copyErr); recErr != nil {
+		e.pool.RecordFault(m.ID, classifyFault(recErr), recErr)
+	} else {
+		e.pool.Record(m.ID, latency, n, nil)
+	}
 
 	e.metrics.BytesOut.Add(n)
 	e.metrics.Accelerated.Add(1)
@@ -1759,6 +1843,32 @@ func isClientGone(err error) bool {
 	return strings.Contains(s, "broken pipe") ||
 		strings.Contains(s, "connection reset by peer") ||
 		strings.Contains(s, "client disconnected")
+}
+
+// classifyFault 把一个镜像请求的错误归类为 FaultKind，供 Pool.RecordFault 区分
+// 硬故障（计入熔断）与软故障（只扣分）。分类基于错误链文本与 net.Error 接口，
+// 不依赖具体版本的 net 内部类型，兼容 Go 1.20+。
+func classifyFault(err error) mirror.FaultKind {
+	if err == nil {
+		return mirror.FaultUnknown
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "client abort"), strings.Contains(lower, "client closed"),
+		strings.Contains(lower, "context canceled"), strings.Contains(lower, "canceled"):
+		return mirror.FaultClientAbort
+	case strings.Contains(lower, "certificate"), strings.Contains(lower, "x509"),
+		strings.Contains(lower, "tls"), strings.Contains(lower, "handshake"):
+		return mirror.FaultTLSVerify
+	case strings.Contains(lower, "timeout"), strings.Contains(lower, "deadline"),
+		strings.Contains(lower, "i/o timeout"):
+		return mirror.FaultTimeoutTTF
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return mirror.FaultTimeoutTTF
+	}
+	return mirror.FaultConnect
 }
 
 // errFromOK 把成功标志转换为 error，便于统一记录。

@@ -321,12 +321,15 @@ func (s *Server) handleMirrors(w http.ResponseWriter, r *http.Request) {
 			config.Mirror
 			// Rank 是自动优先监测下的当前优先级（1 = 最优，优先被使用）；
 			// 0 表示已停用。排序规则：健康按分降序 → 未测 → 失效沉底 → 停用殿后。
-			Rank int           `json:"rank"`
-			Stat mirror.Result `json:"stat,omitempty"`
+			Rank       int               `json:"rank"`
+			Stat       mirror.Result     `json:"stat,omitempty"`
+			RejectCode mirror.RejectCode `json:"reject_code,omitempty"`
 		}
+		// 用 RankedWithRejects 拿到每个源的拒绝原因，解释"为何这个源没被用"。
+		_, rejects := s.app.Pool().RankedWithRejects(cfg.Mirrors, "raw")
 		items := make([]item, 0, len(cfg.Mirrors))
 		for _, m := range cfg.Mirrors {
-			it := item{Mirror: m}
+			it := item{Mirror: m, RejectCode: rejects[m.Name]}
 			if st, ok := stats[m.ID]; ok {
 				it.Stat = st
 			}

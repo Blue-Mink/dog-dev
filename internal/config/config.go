@@ -96,6 +96,10 @@ type ProxyConfig struct {
 	FailoverThreshold int `yaml:"failover_threshold" json:"failover_threshold"`
 	// CooldownSeconds 是被摘除源的冷却时长。
 	CooldownSeconds int `yaml:"cooldown_seconds" json:"cooldown_seconds"`
+	// AbortHosts 是"快速失败"主机清单（借鉴 dev-sidecar 的 abort 动作）。
+	// 命中的主机不再尝试任何镜像/直连，直接返回 problem+json，省带宽省时间。
+	// 支持精确 host 与 "*.suffix" 通配；默认空（不改变现有行为）。
+	AbortHosts []string `yaml:"abort_hosts" json:"abort_hosts"`
 }
 
 // HostsConfig 控制 DNS 优选与 hosts 注入。
