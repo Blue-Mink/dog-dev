@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -66,12 +67,23 @@ func (e *Engine) StartTransparent(addr string) error {
 	if addr == "" {
 		return nil
 	}
+	// 幂等重启：旧实现先 net.Listen 再关旧监听，重复开启按应用加速时
+	// addr 仍被我们自己的旧透明监听占着，net.Listen 直接 EADDRINUSE 早退，
+	// 导致 SetAppAccel 在建 nat 规则/写 config 之前失败（界面「点了没反应」）。
+	// 修法：先尝试绑定；仅当端口确实被占用且旧监听是我们自己时，先释放它再重试一次。
+	// 用 mu 串行化整个「探测→释放→重绑→替换」，避免并发 Start 互相踩踏。
+	e.transparentMu.Lock()
 	ln, err := net.Listen("tcp", addr)
+	if err != nil && errors.Is(err, syscall.EADDRINUSE) && e.transparentLn != nil {
+		_ = e.transparentLn.Close()
+		e.transparentLn = nil
+		ln, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
+		e.transparentMu.Unlock()
 		return fmt.Errorf("透明监听 %s: %w", addr, err)
 	}
-	e.transparentMu.Lock()
-	// If a previous listener exists, close it first (idempotent restart).
+	// 新 listener 已绑定成功；若还留着旧监听（例如换端口重启），一并关闭。
 	if e.transparentLn != nil {
 		_ = e.transparentLn.Close()
 	}

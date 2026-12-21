@@ -16,14 +16,18 @@
 - Stop 时 Purge 整链；Docker 容器无 UID 不匹配、UI 明说
 - 直接复用 e.serveMITM（CA 签发/竞速/统计全继承）
 
-## 验证
+## 验证（2026-12-20 完成）
 - go test ./... 全绿（appaccel 15 项：SNI 解析/宿主范围/UID 规则/幂等/回滚/Purge/默认关闭）
 - go build ./... 通过；vite build 通过（static 更新）
-- 待：构建 FPK 1.3.21 + 装机（功能默认关）+ 生产零影响冒烟
+- 双架构 FPK 构建：x86 `8b438717…` / arm `e4a2f6ac…`；fpk.py inspect errors=0
+- 装机（RPC uninstall 绕过卸载向导，wizard_data_action=keep）：完成
 
-## 版本
-- 当前设备 1.3.20；目标 1.3.21
-- 构建显式 FPK_VERSION=1.3.21；git 用 /usr/bin/git；干净树守卫
+## 版本（已落地）
+- 设备已装 **1.3.21**（manifest 1.3.21 / running / 三方二进制 md5 `91d8d868…` 一致）
+- 备份 `/vol1/dogdev-conf-pre1321-20261220182107.yaml`；端口 37710/37717
+- 默认关闭冒烟：`enabled:false`、`rules_active:false`、37712 未监听、DOGDEV_APPS 链 0 条、GET/PUT `/api/appaccel` 200、`/api/apps` 内置列表可用、console 200、无启动错误
+- git：P0–P4 两提交 `2b3626e` + `57e7b94`；未 push（Gitea/GitHub 发布待用户）
 
 ## 待用户确认
 - 真机启用（勾选应用 + 装 CA + 建链）需用户显式同意（高风险，会改写系统 nat）
+- 发布（Gitea/GitHub/FnDepot）需用户授权 + 新 PAT（旧 [旧PAT] 已 401）
