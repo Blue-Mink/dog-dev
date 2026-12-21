@@ -37,11 +37,13 @@ func NewChainManager(ipt IPTablesRunner, transparentPort string) *ChainManager {
 
 // ensureChain creates the chain if missing and empties it. Idempotent.
 func (m *ChainManager) ensureChain() error {
-	// -N returns non-zero if chain exists; we ignore that by using --check then -N.
-	if _, err := m.ipt.Run("-t", "nat", "-n", ChainName); err != nil {
+	// 用 -L <chain> -n 检查链是否存在（存在 rc=0，不存在 rc!=0）。
+	// 旧代码误用 "-n <chain>"（无 command），iptables 报 no command specified，
+	// 链已存在时会错误走 -N 并因 Chain already exists 早退。
+	if _, err := m.ipt.Run("-t", "nat", "-L", ChainName, "-n"); err != nil {
 		if _, err2 := m.ipt.Run("-t", "nat", "-N", ChainName); err2 != nil {
 			// treat as success only if chain now exists
-			if _, e := m.ipt.Run("-t", "nat", "-n", ChainName); e != nil {
+			if _, e := m.ipt.Run("-t", "nat", "-L", ChainName, "-n"); e != nil {
 				return fmt.Errorf("create chain %s: %w", ChainName, err2)
 			}
 		}

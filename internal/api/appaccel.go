@@ -17,7 +17,13 @@ import (
 func (s *Server) handleAppAccel(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeOK(w, s.app.AppAccel().Status())
+		st := s.app.AppAccel().Status()
+		// Status() 不持有 config，SelectedApps 会从持久化配置回填，
+		// 否则 GET 恒返回 null，界面误以为"没勾对"。
+		if cfg := s.app.CurrentConfig(); cfg != nil {
+			st.SelectedApps = cfg.AppAccel.SelectedApps
+		}
+		writeOK(w, st)
 	case http.MethodPut, http.MethodPost:
 		var body struct {
 			Enabled    bool     `json:"enabled"`

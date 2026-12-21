@@ -31,3 +31,12 @@
 ## 待用户确认
 - 真机启用（勾选应用 + 装 CA + 建链）需用户显式同意（高风险，会改写系统 nat）
 - 发布（Gitea/GitHub/FnDepot）需用户授权 + 新 PAT（旧 [旧PAT] 已 401）
+
+## 2026-12-21 按应用加速三连环 bug 修复（1.3.23）
+- 用户报「勾选 moo 不生效」→ 只读取证三处串联缺陷：
+  1. StartTransparent 先 net.Listen 后关旧监听，重复开启撞 EADDRINUSE 早退（transparent.go）
+  2. ensureChain 用 `-t nat -n <chain>` 非法检查，链已存在时误走 -N 报 Chain already exists（iptables.go）
+  3. Status() 不填 SelectedApps，GET 恒返回 null（api/appaccel.go）
+- 修复 + 离线回归：transparent_test.go/iptables_ensure_test.go 在旧字节精确 FAIL、新字节 PASS；go test ./... 全绿
+- 1.3.22 曾装机验证过端口修复，但端到端暴露链 bug → 升 1.3.23 一次修全，待重打装机
+- 1.3.22 双架构包：x86 sha 96cc2350… / arm sha 336afb7f…（中间态，被 1.3.23 取代）
