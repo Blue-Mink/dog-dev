@@ -3,12 +3,10 @@
  * UID 级透明代理，只劫持 GitHub 系域名；Docker 容器流量不受此规则约束。
  * 开启前必须在本机/手机安装 CA 证书，否则应用仅能直连（不断网）。 */
 import { ref, onMounted, computed } from 'vue'
-import { useMessage, useDialog } from 'naive-ui'
+import { useMessage } from 'naive-ui'
 import { api } from '../api'
 
 const message = useMessage()
-const dialog = useDialog()
-
 const status = ref(null)
 const selected = ref([])
 const caFallback = ref(true)
@@ -32,85 +30,77 @@ function toggle(name) {
   else selected.value.push(name)
 }
 
-function apply() {
+async function setEnabled(enabled) {
   if (busy.value) return
-  if (!selected.value.length) { message.warning('请至少勾选一个应用'); return }
-  dialog.warning({
-    title: '开启按应用加速',
-    content: `将对 ${selected.value.length} 个应用的 HTTPS 流量做透明代理（仅 GitHub 系域名）。` +
-      '请确认这些应用已信任本机 CA 证书；未信任时会自动降级为直连，不会断网。' +
-      '此操作会改写系统 nat 规则，关闭或停止应用时自动撤销。是否继续？',
-    positiveText: '确认开启',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      busy.value = true
-      try {
-        const st = await api('/api/appaccel', {
-          method: 'PUT',
-          body: { enabled: true, selected_apps: selected.value.slice(), ca_fallback: caFallback.value },
-        })
-        status.value = st
-        message.success('已开启按应用加速')
-      } catch (e) { message.error(e.message) }
-      finally { busy.value = false }
-    },
-  })
+  if (enabled && !selected.value.length) { message.warning('请至少勾选一个应用'); return }
+  busy.value = true
+  try {
+    const st = await api('/api/appaccel', {
+      method: 'PUT',
+      body: { enabled, selected_apps: enabled ? selected.value.slice() : [], ca_fallback: caFallback.value },
+    })
+    status.value = st
+    message.success(enabled ? '已开启按应用加速' : '已关闭并撤销规则')
+  } catch (e) { message.error(e.message) }
+  finally { busy.value = false }
 }
 
-function disable() {
-  if (busy.value) return
-  dialog.warning({
-    title: '关闭按应用加速',
-    content: '将立即移除所有透明代理规则（不影响应用正常联网）。是否继续？',
-    positiveText: '确认关闭',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      busy.value = true
-      try {
-        const st = await api('/api/appaccel', { method: 'PUT', body: { enabled: false, selected_apps: [] } })
-        status.value = st
-        message.success('已关闭并撤销规则')
-      } catch (e) { message.error(e.message) }
-      finally { busy.value = false }
-    },
-  })
-}
 </script>
 
 <template>
-  <section class="card">
-    <div class="card-head">
-      <h2>按应用加速（实验性）</h2>
-      <span class="muted small">{{ status?.rules_active ? '规则已生效' : '未启用' }}</span>
-    </div>
-    <div class="card-body">
-      <p class="notice warn">
-        仅对勾选的原生应用（有独立服务账号）生效，Docker 容器流量不受此规则约束。
-        只加速 GitHub 系域名（github.com / raw / api / codeload / gist 等），其余流量原样透传。
-        开启前请先在手机/电脑安装本机 CA 证书；未信任时按「证书降级」策略自动走直连，不会断网。
-      </p>
-
-      <p v-if="!appsWithUID.length" class="notice">未发现可加速的应用（无独立服务账号）。</p>
-      <div v-else class="app-grid">
-        <label v-for="a in appsWithUID" :key="a.name" class="check">
-          <input type="checkbox" :checked="selected.includes(a.name)" @change="toggle(a.name)" />
-          {{ a.display_name || a.name }} <span class="muted small">（UID {{ a.uid }}）</span>
-        </label>
+  <div class="card acc-card">
+    <div class="acc-head">
+      <div class="acc-title">
+        <span>按应用加速</span>
+        <span class="badge" :class="status?.enabled ? 'ok' : ''">{{ status?.enabled ? '已开启' : '未开启' }}</span>
       </div>
-
-      <label class="check"><input type="checkbox" v-model="caFallback" /> 证书未信任时降级为直连（推荐，避免断网）</label>
-
-      <div class="row" style="margin-top:12px">
-        <button class="btn primary" :disabled="busy || !selected.length" @click="apply">{{ busy ? '处理中…' : '应用并开启' }}</button>
-        <button class="btn" :disabled="busy || !status?.enabled" @click="disable">关闭并撤销规则</button>
-        <button class="btn" @click="load">刷新</button>
-      </div>
-
-      <p v-if="status?.note" class="notice">{{ status.note }}</p>
+      <div class="acc-sub">仅对勾选的独立账号原生应用生效，只代理 GitHub 系域名；Docker 容器不受影响。</div>
     </div>
-  </section>
+
+    <div class="acc-list">
+
+      <div v-for="a in appsWithUID" :key="a.name" class="acc-item" @click="toggle(a.name)">
+        <input type="checkbox" :checked="selected.includes(a.name)" @click.stop="toggle(a.name)" />
+        <div class="acc-item-main">
+          <div class="acc-item-name">{{ a.display_name || a.name }}</div>
+          <div class="acc-item-sub">{{ a.name }} · uid {{ a.uid }}</div>
+        </div>
+      </div>
+      <div v-if="!appsWithUID.length" class="acc-empty">未发现带独立服务账号的应用</div>
+    </div>
+
+    <label class="acc-opt">
+      <input type="checkbox" v-model="caFallback" />
+      <span>未装 CA 证书时回退直连（不断网）</span>
+    </label>
+
+    <div class="acc-actions">
+      <button class="btn primary" :disabled="busy || status?.enabled" @click="setEnabled(true)">
+        {{ busy ? '处理中…' : '应用并开启' }}
+      </button>
+      <button class="btn" :disabled="busy || !status?.enabled" @click="setEnabled(false)">关闭</button>
+    </div>
+    <div class="acc-note">开启前请在「证书」卡片安装 CA 证书；仅代理 GitHub 域名，其他网站直连。</div>
+  </div>
+
 </template>
 
 <style scoped>
-.app-grid { max-height: 260px; overflow: auto; padding: 4px 2px; }
+.acc-head { display: flex; flex-direction: column; gap: 4px; }
+.acc-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; }
+.acc-sub { font-size: 12px; color: var(--fg3); line-height: 1.5; }
+.acc-list { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; max-height: 240px; overflow-y: auto; }
+.acc-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--card2); cursor: pointer; }
+.acc-item:hover { background: var(--hover); }
+.acc-item input { flex: none; accent-color: var(--accent); }
+.acc-item-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.acc-item-name { font-size: 13px; font-weight: 600; }
+.acc-item-sub { font-size: 11px; color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-empty { font-size: 12px; color: var(--fg3); padding: 8px 0; }
+.acc-opt { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--fg2); cursor: pointer; }
+.acc-opt input { accent-color: var(--accent); }
+.acc-actions { display: flex; gap: 8px; margin-top: 12px; }
+.acc-actions .btn { flex: 1; }
+.acc-note { margin-top: 10px; font-size: 11px; color: var(--fg3); line-height: 1.5; }
+
 </style>
