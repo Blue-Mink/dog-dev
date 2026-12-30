@@ -11,6 +11,8 @@ const status = ref(null)
 const selected = ref([])
 const caFallback = ref(true)
 const busy = ref(false)
+const expanded = ref(false)
+const COLLAPSE_LIMIT = 8
 
 async function load() {
   try {
@@ -23,6 +25,7 @@ async function load() {
 onMounted(load)
 
 const appsWithUID = computed(() => (status.value?.apps || []).filter((a) => a.has_uid))
+const visibleApps = computed(() => expanded.value ? appsWithUID.value : appsWithUID.value.slice(0, COLLAPSE_LIMIT))
 
 function toggle(name) {
   const i = selected.value.indexOf(name)
@@ -48,59 +51,62 @@ async function setEnabled(enabled) {
 </script>
 
 <template>
-  <div class="card acc-card">
-    <div class="acc-head">
-      <div class="acc-title">
-        <span>按应用加速</span>
-        <span class="badge" :class="status?.enabled ? 'ok' : ''">{{ status?.enabled ? '已开启' : '未开启' }}</span>
-      </div>
-      <div class="acc-sub">仅对勾选的独立账号原生应用生效，只代理 GitHub 系域名；Docker 容器不受影响。</div>
+  <section class="card acc-card">
+    <div class="card-head">
+      <h2>按应用加速</h2>
+      <span class="badge" :class="status?.enabled ? 'ok' : ''">{{ status?.enabled ? '已开启' : '未开启' }}</span>
     </div>
+    <div class="card-body">
+      <p class="notice">仅对勾选的独立账号原生应用生效，只代理 GitHub 系域名；Docker 容器不受影响。</p>
 
-    <div class="acc-list">
-
-      <div v-for="a in appsWithUID" :key="a.name" class="acc-item" @click="toggle(a.name)">
-        <input type="checkbox" :checked="selected.includes(a.name)" @click.stop="toggle(a.name)" />
-        <div class="acc-item-main">
-          <div class="acc-item-name">{{ a.display_name || a.name }}</div>
-          <div class="acc-item-sub">{{ a.name }} · uid {{ a.uid }}</div>
-        </div>
+      <div v-if="appsWithUID.length" class="acc-list">
+        <label v-for="a in visibleApps" :key="a.name" class="acc-item">
+          <input type="checkbox" :checked="selected.includes(a.name)" @change="toggle(a.name)" />
+          <span class="acc-item-main">
+            <span class="acc-item-name">{{ a.display_name || a.name }}</span>
+            <span class="acc-item-sub">{{ a.name }} · uid {{ a.uid }}</span>
+          </span>
+        </label>
       </div>
-      <div v-if="!appsWithUID.length" class="acc-empty">未发现带独立服务账号的应用</div>
-    </div>
+      <p v-else class="notice">未发现带独立服务账号的应用</p>
 
-    <label class="acc-opt">
-      <input type="checkbox" v-model="caFallback" />
-      <span>未装 CA 证书时回退直连（不断网）</span>
-    </label>
-
-    <div class="acc-actions">
-      <button class="btn primary" :disabled="busy || status?.enabled" @click="setEnabled(true)">
-        {{ busy ? '处理中…' : '应用并开启' }}
+      <button v-if="appsWithUID.length > COLLAPSE_LIMIT" class="btn sm acc-more" @click="expanded = !expanded">
+        {{ expanded ? '收起列表' : '展开全部 ' + appsWithUID.length + ' 个应用' }}
       </button>
-      <button class="btn" :disabled="busy || !status?.enabled" @click="setEnabled(false)">关闭</button>
-    </div>
-    <div class="acc-note">开启前请在「证书」卡片安装 CA 证书；仅代理 GitHub 域名，其他网站直连。</div>
-  </div>
 
+      <label class="acc-opt">
+        <input type="checkbox" v-model="caFallback" />
+        <span>未装 CA 证书时回退直连（不断网）</span>
+      </label>
+
+      <div class="acc-actions">
+        <button class="btn primary" :disabled="busy || status?.enabled" @click="setEnabled(true)">
+          {{ busy ? '处理中…' : '应用并开启' }}
+        </button>
+        <button class="btn" :disabled="busy || !status?.enabled" @click="setEnabled(false)">关闭</button>
+      </div>
+
+      <p class="notice">开启前请在「证书」卡片安装 CA 证书；仅代理 GitHub 域名，其他网站直连。</p>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.acc-head { display: flex; flex-direction: column; gap: 4px; }
-.acc-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; }
-.acc-sub { font-size: 12px; color: var(--fg3); line-height: 1.5; }
-.acc-list { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; max-height: 240px; overflow-y: auto; }
-.acc-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--card2); cursor: pointer; }
+.acc-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+.acc-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 0; border-top: 0.5px solid var(--hairline); cursor: pointer; }
+.acc-item:nth-child(-n+2) { border-top: 0; }
 .acc-item:hover { background: var(--hover); }
 .acc-item input { flex: none; accent-color: var(--accent); }
 .acc-item-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
 .acc-item-name { font-size: 13px; font-weight: 600; }
 .acc-item-sub { font-size: 11px; color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acc-empty { font-size: 12px; color: var(--fg3); padding: 8px 0; }
-.acc-opt { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--fg2); cursor: pointer; }
+.acc-more { align-self: flex-start; }
+.acc-opt { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg2); cursor: pointer; }
 .acc-opt input { accent-color: var(--accent); }
-.acc-actions { display: flex; gap: 8px; margin-top: 12px; }
+.acc-actions { display: flex; gap: 8px; }
 .acc-actions .btn { flex: 1; }
-.acc-note { margin-top: 10px; font-size: 11px; color: var(--fg3); line-height: 1.5; }
-
+@media (max-width: 560px) {
+  .acc-list { grid-template-columns: 1fr; }
+  .acc-item:nth-child(n+2) { border-top: 0.5px solid var(--hairline); }
+}
 </style>

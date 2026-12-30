@@ -1,5 +1,5 @@
 appname=dog-dev
-version=1.3.24
+version=1.3.25
 display_name=Dog-dev
 desc=飞牛 NAS 的 GitHub / Docker 加速应用（基于 GitHub++）：智能测速自动选择最优加速通道，Docker 拉取加速依赖 kspeeder 应用（自动探测其安装与运行状态，端口跟随 kspeeder 自身配置），支持镜像反代、DNS 优选 hosts 加速、HTTPS 网页加速与 Docker 镜像拉取加速，内置 iOS 风格 Web 控制台。桌面入口经飞牛统一网关打开（不依赖控制台端口），默认不影响 NAS 与局域网其他设备的正常联网。
 source=thirdparty
