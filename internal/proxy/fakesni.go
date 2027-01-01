@@ -108,7 +108,6 @@ func verifyPeerCert(cs tls.ConnectionState, verifyName string) error {
 	return err
 }
 
-
 // fakeSNISystemRoots 可被单测替换以注入自签根证书；默认取系统根证书池。
 var fakeSNISystemRoots = func() *x509.CertPool {
 	roots, _ := x509.SystemCertPool()

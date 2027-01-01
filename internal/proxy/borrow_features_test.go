@@ -20,14 +20,14 @@ func TestAbortMatch(t *testing.T) {
 		want bool
 	}{
 		{"bad.example.com", true},
-		{"BAD.EXAMPLE.COM", true},              // 大小写不敏感
-		{"bad.example.com:443", true},          // 去端口
-		{"a.blocked.test", true},               // 通配命中
-		{"b.c.blocked.test", true},             // 多级通配
-		{"blocked.test", false},                // 通配不应命中裸后缀本身（suffix 前带点）
-		{"notbad.example.com", false},          // 不能子串误伤
-		{"bad.example.com.evil.net", false},    // 不能后缀误伤
-		{"", false},                            // 空 host
+		{"BAD.EXAMPLE.COM", true},           // 大小写不敏感
+		{"bad.example.com:443", true},       // 去端口
+		{"a.blocked.test", true},            // 通配命中
+		{"b.c.blocked.test", true},          // 多级通配
+		{"blocked.test", false},             // 通配不应命中裸后缀本身（suffix 前带点）
+		{"notbad.example.com", false},       // 不能子串误伤
+		{"bad.example.com.evil.net", false}, // 不能后缀误伤
+		{"", false},                         // 空 host
 	}
 	for _, c := range cases {
 		if got := abortMatch(c.host, patterns); got != c.want {
@@ -77,6 +77,7 @@ func TestWriteProblemJSON(t *testing.T) {
 
 // timeoutErr 实现 net.Error 且 Timeout()=true，验证 classifyFault 走接口分支。
 type timeoutErr struct{}
+
 func (timeoutErr) Error() string   { return "some opaque net failure" }
 func (timeoutErr) Timeout() bool   { return true }
 func (timeoutErr) Temporary() bool { return true }
